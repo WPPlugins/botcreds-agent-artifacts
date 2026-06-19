@@ -1,6 +1,6 @@
 === BotCreds Agent Artifacts ===
 
-Contributors:      botcreds, jboydston
+Contributors:      jboydston
 Tags:              artifacts, api, rest-api, ai, agents
 Requires at least: 6.0
 Tested up to:      7.0
