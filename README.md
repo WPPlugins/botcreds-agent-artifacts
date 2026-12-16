@@ -40,14 +40,13 @@ The plugin handles all the messy parts: HTML parsing, asset extraction, proper W
 ### Security
 
 - **Strict Content Security Policy** — Applied to every artifact page:
-  - Scripts allowed only from the artifact's upload directory and a curated CDN list
+  - Scripts allowed from the same origin and the artifact uploads origin
   - Styles: same origins plus `unsafe-inline` (required for many CSS-in-JS patterns)
   - Images: `self`, `data:`, `blob:`, WordPress telemetry domains
-  - Fonts: `self`, `data:`, Google Fonts, CDN list
+  - Fonts: `self` and `fonts.gstatic.com`
   - `frame-src 'none'` — no iframes inside artifacts
   - `frame-ancestors 'self'` — artifact can't be embedded in external frames
   - `form-action 'self'`
-- **Trusted CDN list** — The following CDNs are allowed for scripts, styles, and fonts without any configuration: `cdn.jsdelivr.net`, `unpkg.com`, `cdnjs.cloudflare.com`, `esm.sh`, `cdn.skypack.dev`
 - **Per-artifact API allowlist** — Artifacts can declare trusted external APIs for `fetch`/`XHR` via an HTML pragma comment or a deploy-time meta field (see [Per-Artifact API Allowlist](#per-artifact-api-allowlist))
 - **Additional security headers** — `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`
 - **HTML sanitization** — Body content is run through `wp_kses()` with an expanded allowed-tags list that covers interactive elements (`<canvas>`, `<svg>`, `<input>`, `<button>`, `<select>`, `<video>`, `<audio>`, `data-*` attributes)
@@ -469,10 +468,10 @@ The default CSP applied to every artifact:
 
 ```
 default-src 'self';
-script-src 'self' {uploads}/artifacts/ cdn.jsdelivr.net unpkg.com cdnjs.cloudflare.com esm.sh cdn.skypack.dev;
-style-src 'self' 'unsafe-inline' {uploads}/artifacts/ {cdns} fonts.googleapis.com;
-img-src 'self' data: blob: pixel.wp.com stats.wordpress.com;
-font-src 'self' data: fonts.gstatic.com {cdns};
+script-src 'self' {uploads}/artifacts/;
+style-src 'self' 'unsafe-inline' {uploads}/artifacts/ fonts.googleapis.com;
+img-src 'self' data: blob: pixel.wp.com stats.wordpress.com [artifact-image-origins];
+font-src 'self' fonts.gstatic.com;
 connect-src 'self' [artifact-declared-origins] pixel.wp.com stats.wordpress.com;
 frame-src 'none';
 frame-ancestors 'self';
@@ -592,3 +591,46 @@ All post type slugs, meta keys, and REST endpoints are unchanged from v1.0 onwar
 ## License
 
 GPL-2.0-or-later — see [LICENSE](LICENSE)
+
+## Artifact datasets and map tiles (1.4.0)
+
+Create the artifact through the existing REST API. Then upload or replace a
+dataset with an authenticated PUT to
+/wp-json/wp/v2/artifacts/{id}/data/{name} (or its plain-permalink REST equivalent).
+Send the JSON document itself, not a multipart upload or a JSON-encoded string:
+
+    curl --user "$WP_USER:$WP_APP_PASSWORD" \
+      -X PUT -H 'Content-Type: application/json' \
+      --data-binary @districts.geojson \
+      "$SITE/wp-json/wp/v2/artifacts/$ID/data/districts.geojson"
+
+Names use up to 64 lowercase letters, digits, underscores or hyphens before
+the .json or .geojson extension, and must start with a letter or digit.
+Each file may be up to 8 MiB, subject to server request limits. .geojson
+requires a recognized top-level type and required member, not full geometry validation.
+Files are stored separately from the generated HTML assets. Edit permissions
+are checked on the parent artifact; public datasets are readable when their
+parent is public and not password-protected. Reads use the current parent
+permissions and are not cacheable, so a replacement needs no URL change.
+Configure any CDN or reverse proxy to honor no-store for these routes.
+
+The processed artifact template publishes a URL template in its bcaa-data-url
+meta tag and a WordPress REST nonce for signed-in nonpublic previews. Never
+put an application password in artifact JavaScript.
+
+    async function loadDataset(name) {
+      const base = document.querySelector('meta[name="bcaa-data-url"]').content;
+      const nonce = document.querySelector('meta[name="bcaa-data-nonce"]')?.content;
+      const response = await fetch(base.replace('dataset-placeholder.json', encodeURIComponent(name)), {
+        headers: nonce ? { 'X-WP-Nonce': nonce } : {},
+      });
+      if (!response.ok) throw new Error('Dataset request failed: ' + response.status);
+      return response.json();
+    }
+
+For raster tiles, set meta.artifact_img_src to exact HTTPS origins such as
+["https://tiles.example.org"]. This extends img-src only. Use the provider's
+attribution and comply with its tile policy. If your code fetches the tiles
+instead of using image elements, connect-src and the provider's CORS policy
+still apply. Third-party scripts (including unpkg) are not allowed by default
+in the 1.3.6 release or this development version; bundle Leaflet locally.

@@ -3,7 +3,7 @@
  * Plugin Name:       BotCreds Agent Artifacts
  * Plugin URI:        https://botcreds.com/agent-artifacts
  * Description:       Deploy HTML/CSS/JS artifacts to WordPress via REST API. Built for AI agents.
- * Version:           1.3.6
+ * Version:           1.4.0
  * Author:            Joe Boydston
  * Author URI:        https://botcreds.com
  * License:           GPL-2.0-or-later
@@ -15,9 +15,20 @@
 
 if ( ! defined( 'ABSPATH' ) ) exit;
 
-define( 'BCAA_VERSION', '1.3.6' );
+define( 'BCAA_VERSION', '1.4.0' );
+
+require_once __DIR__ . '/artifact-data.php';
 
 class BCAA_Plugin {
+
+	// Exact HTTPS DNS origins (optional port); no paths, wildcards or CSP keywords.
+	const IMAGE_ORIGIN_PATTERN = '^https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$';
+
+	public static function image_origins( $origins ) {
+		return array_values( array_unique( array_filter( (array) $origins, static function ( $origin ) {
+			return is_string( $origin ) && preg_match( '~' . self::IMAGE_ORIGIN_PATTERN . '~D', $origin );
+		} ) ) );
+	}
 
 	private static $instance = null;
 
@@ -30,9 +41,24 @@ class BCAA_Plugin {
 
 	private function __construct() {
 		add_action( 'init',               [ $this, 'register_post_type' ] );
+		add_action( 'init',               [ $this, 'upgrade_capabilities' ] );
 		add_action( 'rest_api_init',      [ $this, 'register_rest_fields' ] );
-		add_filter( 'template_include',   [ $this, 'template_include' ] );
+		add_action( 'template_redirect', [ $this, 'render_artifact' ], 99 );
 		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_artifact_assets' ] );
+	}
+
+	/**
+	 * Repair the default administrator/editor grants on sites upgraded in place.
+	 * Do not reapply on every request or grant new privileges to Authors on upgrade.
+	 */
+	public function upgrade_capabilities() {
+		if ( get_option( 'bcaa_capability_schema' ) === '1' ) {
+			return;
+		}
+		foreach ( [ 'administrator', 'editor' ] as $role ) {
+			bcaa_grant_to_role( $role );
+		}
+		update_option( 'bcaa_capability_schema', '1', false );
 	}
 
 	/**
@@ -100,6 +126,19 @@ class BCAA_Plugin {
 			'auth_callback' => fn() => current_user_can( 'edit_bcaa_artifacts' ),
 		] );
 
+		register_post_meta( 'bcaa_artifact', 'artifact_img_src', [
+			'type'          => 'array',
+			'single'        => true,
+			'show_in_rest'  => [
+				'schema' => [
+					'type'     => 'array',
+					'maxItems' => 20,
+					'items'    => [ 'type' => 'string', 'pattern' => self::IMAGE_ORIGIN_PATTERN ],
+				],
+			],
+			'auth_callback' => fn() => current_user_can( 'edit_bcaa_artifacts' ),
+		] );
+
 		// Internal: merged + sanitized origins (pragma + explicit meta).
 		register_post_meta( 'bcaa_artifact', '_artifact_connect_src', [
 			'type'         => 'array',
@@ -112,6 +151,7 @@ class BCAA_Plugin {
 	 * Hook into REST API to process HTML on save.
 	 */
 	public function register_rest_fields() {
+		BCAA_Artifact_Data::register();
 		add_action( 'rest_after_insert_bcaa_artifact', [ $this, 'process_artifact_html' ], 10, 2 );
 	}
 
@@ -140,9 +180,47 @@ class BCAA_Plugin {
 	}
 
 	/**
+	 * Mask script bodies before passing HTML to libxml. Its HTML4 parser can
+	 * drop closing tags inside JavaScript strings; HTML treats script as raw
+	 * text up to its own end tag. Keep the original bytes out of the DOM.
+	 */
+	private function mask_script_bodies( $html, &$scripts, $marker ) {
+		$tag_pattern = '~<!--[\s\S]*?(?:-->|$)|<![^>]*>|<(/?)([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^"\'<>]++|"[^"]*+"|\'[^\']*+\')*>~i';
+		$offset = 0;
+		$output = '';
+		while ( preg_match( $tag_pattern, $html, $tag, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$end = $tag[0][1] + strlen( $tag[0][0] );
+			$output .= substr( $html, $offset, $end - $offset );
+			$offset = $end;
+			if ( ! isset( $tag[2] ) || '' !== $tag[1][0] ) {
+				continue;
+			}
+			$name = strtolower( $tag[2][0] );
+			if ( ! in_array( $name, [ 'script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes' ], true ) ) {
+				continue;
+			}
+			$close_pattern = '~</' . $name . '(?=[\s/>])[^>]*>~i';
+			$body_end = preg_match( $close_pattern, $html, $close, PREG_OFFSET_CAPTURE, $offset ) ? $close[0][1] : strlen( $html );
+			$body = substr( $html, $offset, $body_end - $offset );
+			if ( 'script' === $name ) {
+				$output .= $marker . count( $scripts );
+				$scripts[] = $body;
+			} else {
+				$output .= $body;
+			}
+			$offset = $body_end;
+		}
+		return $output . substr( $html, $offset );
+	}
+
+	/**
 	 * Parse HTML and extract scripts/styles to separate files.
 	 */
 	public function parse_html( $html, $post_id ) {
+		$script_bodies = [];
+		$script_marker = 'bcaa-script-' . wp_generate_uuid4() . '-';
+		$html = $this->mask_script_bodies( $html, $script_bodies, $script_marker );
+
 		// Extract <!-- artifact:fetch https://api.example.com --> pragmas.
 		$connect_src = [];
 		$html = preg_replace_callback(
@@ -219,7 +297,10 @@ class BCAA_Plugin {
 					'external' => true,
 				];
 			} else {
-				$js = $script->textContent;
+				$token = $script->textContent;
+				$js    = preg_match( '~^' . $script_marker . '([0-9]+)$~D', $token, $match )
+					? ( $script_bodies[ (int) $match[1] ] ?? '' )
+					: $token;
 				if ( trim( $js ) ) {
 					$filename = "script-{$script_index}.js";
 					$wp_filesystem->put_contents( $artifact_dir . '/' . $filename, $js, FS_CHMOD_FILE );
@@ -307,13 +388,21 @@ class BCAA_Plugin {
 	/**
 	 * Use the plugin's custom template for artifact singular views.
 	 */
-	public function template_include( $template ) {
-		if ( is_singular( 'bcaa_artifact' ) ) {
-			$custom = locate_template( 'single-artifact.php' );
-			if ( $custom ) return $custom;
-			return plugin_dir_path( __FILE__ ) . 'single-artifact.php';
+	public function render_artifact() {
+		if ( ! is_singular( 'bcaa_artifact' ) || is_feed() || is_embed() || post_password_required() ) {
+			return;
 		}
-		return $template;
+		if ( locate_template( 'single-artifact.php' ) ) {
+			return; // Let WordPress render the site owner's explicit override.
+		}
+		// Managed hosts can substitute a block template after template_include.
+		// Render here after canonical redirects, before the template loader.
+		global $wp_query;
+		if ( $wp_query->have_posts() ) {
+			$wp_query->the_post();
+			require __DIR__ . '/single-artifact.php';
+			exit;
+		}
 	}
 }
 
@@ -322,15 +411,11 @@ BCAA_Plugin::instance();
 
 // Activation: grant artifact capabilities by role.
 register_activation_hook( __FILE__, function () {
-	// Administrators and Editors get full management access.
-	foreach ( [ 'administrator', 'editor' ] as $role_name ) {
-		$role = get_role( $role_name );
-		if ( $role ) {
-			foreach ( [ 'edit', 'edit_others', 'publish', 'read_private', 'delete', 'delete_others', 'edit_published', 'delete_published' ] as $cap ) {
-				$role->add_cap( $cap . '_bcaa_artifacts' );
-			}
-		}
+	BCAA_Plugin::instance()->register_post_type();
+	foreach ( [ 'administrator', 'editor' ] as $role ) {
+		bcaa_grant_to_role( $role );
 	}
+	update_option( 'bcaa_capability_schema', '1', false );
 	// Authors can create, publish, and manage their own artifacts.
 	$author = get_role( 'author' );
 	if ( $author ) {

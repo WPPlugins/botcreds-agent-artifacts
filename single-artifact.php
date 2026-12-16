@@ -15,7 +15,7 @@ $bcaa_body    = get_post_meta( $bcaa_post_id, '_artifact_body',   true );
 $bcaa_assets  = get_post_meta( $bcaa_post_id, '_artifact_assets', true );
 
 // Fallback: legacy raw HTML (pre-1.0 artifacts).
-if ( empty( $bcaa_body ) ) {
+if ( empty( $bcaa_body ) && empty( $bcaa_assets ) ) {
 	$bcaa_raw_html = get_post_meta( $bcaa_post_id, 'artifact_html', true );
 	if ( ! empty( $bcaa_raw_html ) ) {
 		header( 'Content-Type: text/html; charset=utf-8' );
@@ -51,11 +51,14 @@ if ( ! empty( $bcaa_connect_src ) && is_array( $bcaa_connect_src ) ) {
 	$bcaa_connect_src_value = "'self' {$bcaa_safe_origins}";
 }
 
+$bcaa_image_origins = BCAA_Plugin::image_origins( get_post_meta( $bcaa_post_id, 'artifact_img_src', true ) );
+$bcaa_image_sources = $bcaa_image_origins ? ' ' . implode( ' ', $bcaa_image_origins ) : '';
+
 $bcaa_csp_parts = [
 	"default-src 'self'",
 	"script-src 'self' {$bcaa_artifacts_url}",
 	"style-src 'self' 'unsafe-inline' {$bcaa_artifacts_url} https://fonts.googleapis.com",
-	"img-src 'self' data: blob: https://pixel.wp.com https://stats.wordpress.com",
+	"img-src 'self' data: blob: https://pixel.wp.com https://stats.wordpress.com{$bcaa_image_sources}",
 	"font-src 'self' data: https://fonts.gstatic.com",
 	"connect-src {$bcaa_connect_src_value} https://pixel.wp.com https://stats.wordpress.com",
 	"frame-src 'none'",
@@ -79,6 +82,10 @@ header( "Content-Security-Policy: $bcaa_csp" );
 <!DOCTYPE html>
 <html <?php language_attributes(); ?>>
 <head>
+	<meta name="bcaa-data-url" content="<?php echo esc_url( rest_url( 'wp/v2/artifacts/' . $bcaa_post_id . '/data/dataset-placeholder.json' ) ); ?>">
+	<?php if ( ! is_post_publicly_viewable( get_post( $bcaa_post_id ) ) && current_user_can( 'read_post', $bcaa_post_id ) ) : ?>
+		<meta name="bcaa-data-nonce" content="<?php echo esc_attr( wp_create_nonce( 'wp_rest' ) ); ?>">
+	<?php endif; ?>
 	<meta charset="<?php bloginfo( 'charset' ); ?>">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title><?php echo esc_html( get_the_title() ); ?> &mdash; <?php bloginfo( 'name' ); ?></title>

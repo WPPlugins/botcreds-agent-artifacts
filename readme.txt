@@ -3,8 +3,8 @@
 Contributors:      jboydston
 Tags:              artifacts, api, rest-api, ai, agents
 Requires at least: 6.0
-Tested up to:      7.0
-Stable tag:        1.3.6
+Tested up to:      7.2
+Stable tag:        1.4.0
 Requires PHP:      7.4
 License:           GPL-2.0-or-later
 License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -42,7 +42,6 @@ From the caller's perspective: POST HTML, get URL. Everything else happens serve
 **Security**
 
 * Content Security Policy on every artifact page — blocks external script injection and cross-origin data exfiltration by default
-* Trusted CDN list out of the box: `cdn.jsdelivr.net`, `unpkg.com`, `cdnjs.cloudflare.com`, `esm.sh`, `cdn.skypack.dev` — scripts and styles load from these without any configuration
 * Per-artifact API allowlist — artifacts that call external APIs declare their origins via an HTML pragma comment (`<!-- artifact:fetch https://api.example.com -->`) or a deploy-time meta field; the plugin adds them to `connect-src` automatically
 * Additional security headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`
 * Custom capability type — `artifact` capabilities are separate from standard post capabilities; only Administrators can create artifacts by default
@@ -156,7 +155,7 @@ Artifact pages are served with a Content Security Policy that blocks external sc
 
 = What scripts and CDNs are allowed without configuration? =
 
-The following CDNs are in the default `script-src` allowlist: `cdn.jsdelivr.net`, `unpkg.com`, `cdnjs.cloudflare.com`, `esm.sh`, `cdn.skypack.dev`. External modules loaded from these CDNs work in artifact HTML without any additional configuration.
+Version 1.3.6 and later do not allow third-party script CDNs by default. Bundle the library with the artifact or serve it from the same origin. Image and fetch permissions do not grant script access.
 
 = How do I allow my artifact to call an external API? =
 
@@ -208,6 +207,13 @@ Use the `botcreds_agent_artifacts_csp` filter:
 2. The Artifacts list in WordPress admin.
 
 == Changelog ==
+
+= 1.4.0 =
+* Restore the default Administrator and Editor artifact capabilities once when updating in place.
+* Add permission-checked REST upload and retrieval of named JSON and GeoJSON datasets.
+* Add a per-artifact HTTPS image-origin allowlist, separate from fetch and script permissions.
+* Preserve script bytes during HTML extraction, including HTML closing tags inside JavaScript strings.
+
 
 = 1.3.4 =
 * Fix: sanitize head content output in single-artifact.php using wp_kses() with a safe head-element allowlist (meta, link, title, base)
